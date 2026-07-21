@@ -1,0 +1,11 @@
+{
+  "_comment": "Live GMX gas-estimation DataStore values (2026-07-10), for the contract-exact fee hand-calc test.",
+  "values": {
+    "ESTIMATED_GAS_FEE_BASE_AMOUNT_V2_1": "210219",
+    "ESTIMATED_GAS_FEE_PER_ORACLE_PRICE": "533535",
+    "ESTIMATED_GAS_FEE_MULTIPLIER_FACTOR": "1612815419218918800000000000000",
+    "INCREASE_ORDER_GAS_LIMIT": "3000000",
+    "DECREASE_ORDER_GAS_LIMIT": "3000000",
+    "SINGLE_SWAP_GAS_LIMIT": "1000000"
+  }
+}

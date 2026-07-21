@@ -1,0 +1,44 @@
+[project]
+name = "gmxexec"
+version = "0.1.0"
+description = "A safety-first Python execution library for GMX V2 on Arbitrum: typed orders, contract-exact fees, a simulation gate, and exactly-once submission."
+readme = "README.md"
+license = { file = "LICENSE" }
+# Hard wall: < 3.14. coincurve ships no cp314 wheels and the Windows source build fails.
+requires-python = ">=3.10,<3.14"
+dependencies = [
+    "eth-account==0.13.7",
+    "coincurve==21.0.0",
+    "eth-abi==5.2.0",
+]
+keywords = ["gmx", "arbitrum", "perpetuals", "defi", "trading-infrastructure"]
+
+[project.urls]
+Repository = "https://github.com/upcast-detruding/gmx-exec"
+Issues = "https://github.com/upcast-detruding/gmx-exec/issues"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Libraries",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["gmxexec*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Offline by construction: fork and live tests are opt-in, never in the default run.
+addopts = "-m 'not fork and not live'"
+markers = [
+    "fork: needs an anvil Arbitrum fork (opt-in; see tests/fork/README.md)",
+    "live: reads live Arbitrum through a public RPC (opt-in)",
+]
+
+[tool.mypy]
+strict = true
+files = ["gmxexec"]

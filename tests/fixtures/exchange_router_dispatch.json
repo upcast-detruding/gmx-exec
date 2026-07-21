@@ -1,0 +1,4 @@
+{
+  "_comment": "Synthetic ExchangeRouter dispatcher: Solidity emits DUP1 PUSH4 <sel> EQ PUSH2 == 8063<sel>1461. All eight building-block selectors (FEATURES 1) once each; omits the legacy no-dataList createOrder (6996807b). Generated from engine.addresses.SELECTORS. Matcher unit test only; the live self-test scans real eth_getCode.",
+  "code": "0x6080604052600436106100f35760003560e01c8063f59c48eb146101018063ac9650d81461010280637d39aaf1146101038063e6d66ac81461010480637489ec23146101058063dd5baad2146101068063983fa392146101078063c41b1ab3146101085b600080fd5b6000806000905091905056"
+}
