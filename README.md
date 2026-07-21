@@ -12,9 +12,12 @@ and whether to trade at all — is entirely yours.
 ## What it does
 
 - **A high-level client** (`gmxexec.Exchange`) — one constructor wires the signer,
-  journal, submitter, and simulation gate; `plan_open(...)` / `.send()` / `close(...)`
-  with decimal-string amounts and market aliases. Every rail below stays on — the
-  facade adds convenience, never a bypass.
+  journal, submitter, and simulation gate; `plan_open(...)` (sized explicitly or by
+  `leverage=`), `plan_deposit(...)` / `plan_withdraw(...)` for collateral edits,
+  `.send()` and `close(...)` — decimal-string amounts, market aliases. Every rail below
+  stays on — the facade adds convenience, never a bypass. Withdrawals are pre-checked
+  against the predictor so a floor-breaching request is refused up front instead of
+  silently cancelling on-chain.
 - **Typed, inert order intents** (`gmxexec.intents`) — `MarketIncrease`/`MarketDecrease`
   dataclasses that validate every invariant before they can be encoded. Fields you should
   never set — `referralCode`, `uiFeeReceiver`, `callbackContract`, `cancellationReceiver` —
@@ -39,10 +42,12 @@ and whether to trade at all — is entirely yours.
   the keeper's own `isPositionLiquidatable` check, mirrored exactly so your margin number
   can never disagree with the keeper's.
 - **The decrease outcome predictor** (`gmxexec.predict`) — models which of the contract's
-  outcomes a decrease will produce (partial / full close / withdrawal-zeroed / liquidatable
-  / oversize). Two subtle behaviours here were refuted-then-confirmed against a forked
-  mainnet: a collateral-floor breach **zeroes the withdrawal** rather than closing the
-  position, and a full close is **size-driven only**.
+  outcomes a decrease (or pure withdrawal) will produce: partial / full close /
+  withdrawal-zeroed / withdrawal-cancelled / liquidatable / oversize. Three subtle
+  behaviours here were confirmed against a forked mainnet: a collateral-floor breach on a
+  size decrease **zeroes the withdrawal** rather than closing the position, a full close
+  is **size-driven only**, and a floor-breaching **pure** withdrawal (zero size) is
+  **cancelled outright** — three different fates for what looks like one mistake.
 - **A fork acceptance rig** (`tests/fork/`) — drive the full create → keeper-execute
   lifecycle against an `anvil` fork of Arbitrum with zero real funds, including the two
   fork-specific obstacles you would otherwise rediscover the hard way (anvil does not
@@ -109,7 +114,10 @@ submitter: write-ahead nonce journal, single-writer lock, crash recovery that ne
 auto-resends. A keyless client cannot send at all. Any market address works — tokens are
 resolved on-chain via `Reader.getMarket`; `"ETH_USDC"` and `"ETH_WETH"` are built-in
 aliases. Reads come from the same client: `gmx.position(...)`, `gmx.liquidation(...)`
-(the keeper's own margin check), `gmx.balance_wei()`.
+(the keeper's own margin check), `gmx.balance_wei()`. Collateral management is first-class:
+`gmx.plan_deposit(...)` tops a position up (a zero-size increase), `gmx.plan_withdraw(...)`
+takes collateral out — guarded by the outcome predictor — and `plan_open(..., leverage="2.5")`
+sizes a position the way traders think about it.
 
 ### Examples
 
@@ -133,7 +141,7 @@ anvil --fork-url <archive-endpoint> --fork-block-number 482500000 \
 GMX_RPC_URL=<archive-endpoint> python -m pytest tests/fork -m fork -q
 ```
 
-Eight tests drive real order lifecycles — long and short, two market shapes, and the
+Ten tests drive real order lifecycles — long and short, two market shapes, and the
 decrease-outcome scenarios — against forked mainnet state. See `tests/fork/README.md` for
 the two hard-won fork facts the rig handles.
 

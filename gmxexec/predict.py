@@ -36,6 +36,7 @@ class DecreaseOutcome(Enum):
     OVERSIZE_REVERT = "oversize_revert"      # MarketDecrease, sizeDelta > size
     OVERSIZE_CAPPED = "oversize_capped"      # Limit/Stop, sizeDelta > size
     WITHDRAWAL_ZEROED = "withdrawal_zeroed"  # leverage floor -> withdrawal zeroed, partial proceeds
+    WITHDRAWAL_CANCELLED = "withdrawal_cancelled"  # zero-size + floor breach -> order CANCELS
     LIQUIDATABLE = "liquidatable"            # below floor even with withdrawal zeroed
 
 
@@ -52,14 +53,16 @@ def predict_decrease(
 ) -> DecreaseOutcome:
     """Predict the contract outcome of a decrease. Minimums come from live DataStore
     reads, never the config repo (OQ#2)."""
-    if size_delta_usd <= 0 or withdrawal_usd < 0:
-        raise ValueError("size_delta_usd must be positive; withdrawal_usd non-negative")
+    if size_delta_usd < 0 or withdrawal_usd < 0:
+        raise ValueError("size_delta_usd and withdrawal_usd cannot be negative")
+    if size_delta_usd == 0 and withdrawal_usd == 0:
+        raise ValueError("nothing to predict: no size cut and no withdrawal")
 
     # (i) oversize
     if size_delta_usd > size_usd:
         return DecreaseOutcome.OVERSIZE_REVERT if is_market else DecreaseOutcome.OVERSIZE_CAPPED
 
-    remaining_size = size_usd - size_delta_usd
+    remaining_size = size_usd - size_delta_usd    # a pure withdrawal leaves size unchanged
     # (ii) FULL CLOSE is SIZE-driven only — an exact close, or a remainder below the minimum
     # position size. A collateral breach does NOT convert to a full close (fork-confirmed):
     # it is handled below by zeroing the withdrawal.
@@ -74,6 +77,11 @@ def predict_decrease(
     leverage_floor = remaining_size * min_collateral_factor // FLOAT_PRECISION
     floor = max(min_collateral_usd, leverage_floor)
     if remaining_collateral < floor:
+        if size_delta_usd == 0:
+            # Fork-verified: with NOTHING else to execute, a pure withdrawal that breaches
+            # the floor is not zeroed-and-proceed -- the whole order CANCELS (OrderCancelled,
+            # position untouched).
+            return DecreaseOutcome.WITHDRAWAL_CANCELLED
         if collateral_usd < floor:               # (iv) below floor even without the withdrawal
             return DecreaseOutcome.LIQUIDATABLE
         return DecreaseOutcome.WITHDRAWAL_ZEROED  # (iii) withdrawal zeroed, partial proceeds

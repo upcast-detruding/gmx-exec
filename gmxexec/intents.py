@@ -72,7 +72,7 @@ class _OrderIntent:
         _require(_is_address(self.account) and int(self.account, 16) != 0, "receiver must be a non-zero address")
         _require(_is_address(self.market) and int(self.market, 16) != 0, "market must be a non-zero address")
         _require(_is_address(self.collateral_token), "collateral_token must be an address")
-        _require(int(self.size_delta_usd) > 0, "sizeDeltaUsd must be positive")
+        _require(int(self.size_delta_usd) >= 0, "sizeDeltaUsd cannot be negative")
         _require(int(self.acceptable_price) > 0, "acceptablePrice must be positive")
         _require(int(self.execution_fee) > 0, "executionFee must be positive")
         _require(all(_is_address(p) for p in self.swap_path), "swap_path must be addresses")
@@ -164,7 +164,10 @@ class IncreaseIntent(_OrderIntent):
     ORDER_TYPE: ClassVar[OrderType] = OrderType.MARKET_INCREASE
 
     def _validate_specific(self) -> None:
-        _require(int(self.collateral_delta.raw) > 0, "an increase must deposit collateral")
+        # size 0 + collateral > 0 is a pure DEPOSIT (collateral top-up); size > 0 with
+        # collateral 0 raises leverage on existing collateral. Both-zero is nonsense.
+        _require(int(self.size_delta_usd) > 0 or int(self.collateral_delta.raw) > 0,
+                 "an increase must add size or deposit collateral")
 
     def _kind(self) -> str:
         return "increase"
@@ -184,6 +187,12 @@ class DecreaseIntent(_OrderIntent):
 
     def _validate_specific(self) -> None:
         _require(int(self.min_output_usd) >= 0, "min_output_usd cannot be negative")
+        # size 0 + withdrawal > 0 is a pure WITHDRAWAL. NB floor breaches (fork-verified):
+        # with size > 0 the contract ZEROES the withdrawal and the size cut proceeds; with
+        # size 0 the whole order CANCELS. Model it with gmxexec.predict before sending.
+        # Both-zero is nonsense.
+        _require(int(self.size_delta_usd) > 0 or int(self.collateral_delta.raw) > 0,
+                 "a decrease must cut size or withdraw collateral")
 
     def _kind(self) -> str:
         return "decrease"

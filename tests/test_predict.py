@@ -80,3 +80,17 @@ def test_zero_or_negative_size_rejected():
     for bad in (0, -1):
         with pytest.raises(ValueError):
             predict(size_delta_usd=bad)
+
+
+def test_pure_withdrawal_zero_size_is_modeled():
+    """A zero-size decrease (collateral withdrawal only) is a first-class shape: clean
+    when above the floor, ZEROED when the withdrawal would breach it."""
+    assert predict(size_delta_usd=0, withdrawal_usd=10 * USD) is O.PARTIAL
+    # fork-verified: a floor-breaching PURE withdrawal has nothing to proceed with,
+    # so the order CANCELS -- it is not the size>0 zeroed-and-proceed behaviour
+    assert predict(size_delta_usd=0, withdrawal_usd=190 * USD) is O.WITHDRAWAL_CANCELLED
+
+
+def test_nothing_to_predict_rejected():
+    with pytest.raises(ValueError):
+        predict(size_delta_usd=0, withdrawal_usd=0)

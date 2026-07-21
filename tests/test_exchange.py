@@ -157,3 +157,61 @@ def test_eth_to_wei_is_exact_and_rejects_float():
         units.eth_to_wei(0.03)
     with pytest.raises(ValueError):
         units.eth_to_wei("0")
+
+
+# --- leverage sizing and collateral edits --------------------------------------------
+
+def test_leverage_sizing_and_refusals(monkeypatch):
+    gmx = _keyless(monkeypatch)
+    plan = gmx.plan_open("ETH_USDC", collateral_eth="0.03", leverage="2", long=True)
+    # size = leverage x collateral x min oracle price (conservative valuation)
+    assert plan._request.size_usd30 == 2 * (3 * 10**16) * (1900 * 10**12)
+    with pytest.raises(ExchangeError, match="exactly one"):
+        gmx.plan_open("ETH_USDC", collateral_eth="0.03", size_usd=50, leverage=2, long=True)
+    with pytest.raises(ExchangeError, match="exactly one"):
+        gmx.plan_open("ETH_USDC", collateral_eth="0.03", long=True)
+    with pytest.raises(ExchangeError, match="decimal string"):
+        gmx.plan_open("ETH_USDC", collateral_eth="0.03", leverage=2.5, long=True)
+
+
+class _Pos:
+    def __init__(self, size_usd30, collateral_wei):
+        self.is_empty = False
+        self.size_usd = size_usd30
+        self.collateral_amount = collateral_wei
+
+
+def test_plan_deposit_builds_zero_size_increase(monkeypatch):
+    gmx = _keyless(monkeypatch)
+    monkeypatch.setattr(gmx, "position", lambda m, long: _Pos(50 * units.FLOAT_PRECISION, 3 * 10**16))
+    plan = gmx.plan_deposit("ETH_USDC", collateral_eth="0.02", long=True)
+    assert plan._request.kind == "deposit" and plan._request.size_usd30 == 0
+    assert plan.compiled.msg_value_wei == 26 * 10**13 + 2 * 10**16   # fee + the top-up
+    assert "$0.00" in str(plan)
+
+
+def test_plan_deposit_refuses_without_position(monkeypatch):
+    gmx = _keyless(monkeypatch)
+    class _Empty:
+        is_empty = True
+    monkeypatch.setattr(gmx, "position", lambda m, long: _Empty())
+    with pytest.raises(ExchangeError, match="no open"):
+        gmx.plan_deposit("ETH_USDC", collateral_eth="0.02", long=True)
+
+
+def test_plan_withdraw_guarded_by_the_predictor(monkeypatch):
+    """The contract ZEROES a floor-breaching withdrawal (fork-confirmed); the facade
+    refuses it up front instead of letting the order silently no-op on-chain."""
+    gmx = _keyless(monkeypatch)
+    # $1000 position on 0.1 WETH (~$190 at the fake min price); floor = 5% => $50
+    monkeypatch.setattr(gmx, "position", lambda m, long: _Pos(1000 * units.FLOAT_PRECISION, 10**17))
+    monkeypatch.setattr(gmx, "_decrease_minimums",
+                        lambda m: (units.FLOAT_PRECISION, units.FLOAT_PRECISION,
+                                   5 * units.FLOAT_PRECISION // 100))
+    plan = gmx.plan_withdraw("ETH_USDC", collateral_eth="0.01", long=True)   # ~$19: clean
+    assert plan._request.kind == "withdraw" and plan._request.collateral_wei == 10**16
+    assert "withdrawal" in str(plan)
+    with pytest.raises(ExchangeError, match="WITHDRAWAL_CANCELLED"):
+        gmx.plan_withdraw("ETH_USDC", collateral_eth="0.08", long=True)      # breaches the floor
+    with pytest.raises(ExchangeError, match="exceeds"):
+        gmx.plan_withdraw("ETH_USDC", collateral_eth="0.2", long=True)       # > collateral

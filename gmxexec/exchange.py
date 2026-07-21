@@ -25,7 +25,7 @@ import os
 import time
 from dataclasses import dataclass
 
-from . import addresses, compile as comp, feeds, fees, health, positions, simgate, units, watch
+from . import addresses, compile as comp, feeds, fees, health, positions, predict, simgate, units, watch
 from .errors import EngineError
 from .intents import DecreaseIntent, DecreaseSwapType, IncreaseIntent, OrderType
 from .units import TokenAmount, Usd30, Wei
@@ -99,7 +99,8 @@ class Plan:
         return "\n".join([
             f"  {r.kind.upper()} {'long' if r.is_long else 'short'}  market {r.market}",
             f"  size         ${r.size_usd30 / units.FLOAT_PRECISION:,.2f}",
-            f"  collateral   {r.collateral_wei / 10**18:.6f} ETH (native)",
+            f"  {'withdrawal' if r.kind == 'withdraw' else 'collateral'}   "
+            f"{r.collateral_wei / 10**18:.6f} ETH (native)",
             f"  exec fee     {self.fee.fee_wei / 10**18:.6f} ETH (buffered {self.fee.buffer_bps / 10000:.2f}x)",
             f"  msg.value    {self.compiled.msg_value_wei / 10**18:.6f} ETH",
             f"  calldata     {cd[:42]}… ({len(cd) // 2} bytes) -> ExchangeRouter",
@@ -171,16 +172,79 @@ class Exchange:
 
     # -- planning (keyless-safe; nothing here can send) --------------------------------
 
-    def plan_open(self, market: str, *, size_usd: int, collateral_eth: str,
-                  long: bool, slippage_bps: int | None = None) -> Plan:
-        """Build + simulate an opening increase. `collateral_eth` is a decimal string
-        ("0.03") — money never comes from float."""
-        if size_usd <= 0:
-            raise ExchangeError("size_usd must be positive")
-        request = _Request("open", self._resolve_market(market), long,
-                           size_usd * units.FLOAT_PRECISION, units.eth_to_wei(collateral_eth),
+    def plan_open(self, market: str, *, collateral_eth: str, size_usd: int | None = None,
+                  leverage: int | str | None = None, long: bool,
+                  slippage_bps: int | None = None) -> Plan:
+        """Build + simulate an opening increase. Size the position either explicitly
+        (`size_usd=50`) or by `leverage=` ("2", "2.5", 5 — int or decimal string, never a
+        float): size = collateral value (at the conservative min oracle price) × leverage.
+        GMX has no leverage parameter on-chain; it is exactly this ratio. `collateral_eth`
+        is a decimal string ("0.03") — money never comes from float."""
+        if (size_usd is None) == (leverage is None):
+            raise ExchangeError("pass exactly one of size_usd= or leverage=")
+        addr = self._resolve_market(market)
+        collateral_wei = units.eth_to_wei(collateral_eth)
+        if leverage is not None:
+            if isinstance(leverage, float):
+                raise ExchangeError('leverage must be an int or a decimal string like "2.5"')
+            from decimal import Decimal
+            lev = Decimal(str(leverage))
+            if lev <= 0:
+                raise ExchangeError("leverage must be positive")
+            wnt_min, _ = self._tp.oracle_price(addresses.ADDRESSES["WNT"], self._tp.block_number())
+            size_usd30 = int(lev * collateral_wei * wnt_min)      # collateral valued at min: conservative
+        else:
+            if size_usd <= 0:
+                raise ExchangeError("size_usd must be positive")
+            size_usd30 = size_usd * units.FLOAT_PRECISION
+        request = _Request("open", addr, long, size_usd30, collateral_wei,
                            slippage_bps if slippage_bps is not None else self._slippage_bps)
         return self._build(request)
+
+    def plan_deposit(self, market: str, *, collateral_eth: str, long: bool) -> Plan:
+        """Top up an existing position's collateral: a zero-size increase. Lowers
+        leverage and moves the liquidation floor away; refuses when there is no position."""
+        addr = self._resolve_market(market)
+        if self.position(addr, long=long).is_empty:
+            raise ExchangeError(f"no open {'long' if long else 'short'} on {addr} to top up")
+        request = _Request("deposit", addr, long, 0, units.eth_to_wei(collateral_eth),
+                           self._slippage_bps)
+        return self._build(request)
+
+    def plan_withdraw(self, market: str, *, collateral_eth: str, long: bool) -> Plan:
+        """Withdraw collateral from an existing position: a zero-size decrease. GUARDED:
+        the contract silently ZEROES a withdrawal that would drop remaining collateral
+        below max(MIN_COLLATERAL_USD, the leverage floor) — confirmed against a forked
+        mainnet — so this refuses up front when the predictor says the withdrawal would
+        not survive, instead of letting it no-op on-chain."""
+        addr = self._resolve_market(market)
+        position = self.position(addr, long=long)
+        if position.is_empty:
+            raise ExchangeError(f"no open {'long' if long else 'short'} on {addr} to withdraw from")
+        withdrawal_wei = units.eth_to_wei(collateral_eth)
+        if withdrawal_wei > position.collateral_amount:
+            raise ExchangeError("withdrawal exceeds the position's collateral")
+        wnt_min, _ = self._tp.oracle_price(addresses.ADDRESSES["WNT"], self._tp.block_number())
+        min_pos, min_coll, factor = self._decrease_minimums(addr)
+        outcome = predict.predict_decrease(
+            size_usd=position.size_usd, collateral_usd=position.collateral_amount * wnt_min,
+            size_delta_usd=0, withdrawal_usd=withdrawal_wei * wnt_min, is_market=True,
+            min_position_size_usd=min_pos, min_collateral_usd=min_coll, min_collateral_factor=factor)
+        if outcome is not predict.DecreaseOutcome.PARTIAL:
+            raise ExchangeError(
+                f"the contract would make this withdrawal {outcome.name} (not a clean withdrawal) "
+                "— withdraw less, or close the position")
+        request = _Request("withdraw", addr, long, 0, withdrawal_wei, self._slippage_bps)
+        return self._build(request)
+
+    def _decrease_minimums(self, market: str) -> tuple[int, int, int]:
+        """The live DataStore minimums the decrease predictor needs: global MIN_POSITION_
+        SIZE_USD / MIN_COLLATERAL_USD and the market's MIN_COLLATERAL_FACTOR."""
+        min_pos = self._tp.get_uint(feeds.data_store_constant("MIN_POSITION_SIZE_USD"))
+        min_coll = self._tp.get_uint(feeds.data_store_constant("MIN_COLLATERAL_USD"))
+        factor_key = feeds.keccak(feeds.data_store_constant("MIN_COLLATERAL_FACTOR")
+                                  + feeds.abi_address(market))
+        return min_pos, min_coll, self._tp.get_uint(factor_key)
 
     def plan_close(self, market: str, *, long: bool, slippage_bps: int | None = None) -> Plan:
         """Build + simulate a FULL close of the live position (withdrawal 0: the
@@ -199,7 +263,7 @@ class Exchange:
         tokens = list(self.market_tokens(request.market))
         block = self._tp.block_number()
         prices = [self._tp.oracle_price(t, block) for t in tokens]
-        is_increase = request.kind == "open"
+        is_increase = request.kind in ("open", "deposit")
         # the acceptable-price base is the oracle side WORSE for us; acceptable_price
         # then slips it further worse. increase long / decrease short buy -> max side.
         mark = prices[0][1] if (request.is_long == is_increase) else prices[0][0]
@@ -219,7 +283,8 @@ class Exchange:
         else:
             intent = DecreaseIntent(
                 account=account, market=request.market, collateral_token=wnt,
-                size_delta_usd=Usd30(request.size_usd30), collateral_delta=TokenAmount(wnt, 0),
+                size_delta_usd=Usd30(request.size_usd30),
+                collateral_delta=TokenAmount(wnt, request.collateral_wei),
                 acceptable_price=acceptable, execution_fee=Wei(1), is_long=request.is_long,
                 should_unwrap_native=True)
         compiled = comp.compile_order(intent, fee)
