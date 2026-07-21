@@ -121,9 +121,9 @@ sizes a position the way traders think about it.
 
 ### Examples
 
-Six runnable examples live in [`examples/`](examples/) — planning, reads, the
-predictor, lifecycle watching, low-level composition, and one (clearly marked,
-confirmation-gated) live round trip. All but the live one are keyless and free.
+Seven runnable examples live in [`examples/`](examples/) — planning, reads, the
+predictor, collateral edits and leverage sizing, lifecycle watching, low-level
+composition, and one (clearly marked, confirmation-gated) live round trip. All but the live one are keyless and free.
 
 ### Composing the layers yourself
 
