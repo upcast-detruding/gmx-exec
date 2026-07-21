@@ -111,6 +111,12 @@ resolved on-chain via `Reader.getMarket`; `"ETH_USDC"` and `"ETH_WETH"` are buil
 aliases. Reads come from the same client: `gmx.position(...)`, `gmx.liquidation(...)`
 (the keeper's own margin check), `gmx.balance_wei()`.
 
+### Examples
+
+Six runnable examples live in [`examples/`](examples/) — planning, reads, the
+predictor, lifecycle watching, low-level composition, and one (clearly marked,
+confirmation-gated) live round trip. All but the live one are keyless and free.
+
 ### Composing the layers yourself
 
 Everything `Exchange` does is public API — intents → `compile.compile_order` →
