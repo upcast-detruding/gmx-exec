@@ -66,6 +66,18 @@ def acceptable_price(mark: int, *, is_long: bool, is_increase: bool, slippage_bp
     return mark * (BASIS_POINTS + sign * slippage_bps) // BASIS_POINTS
 
 
+def eth_to_wei(amount: str) -> int:
+    """Parse a decimal-string ETH amount ("0.03") to integer wei via Decimal — the money
+    path never touches float. The high-level Exchange accepts amounts in this form."""
+    from decimal import Decimal
+    if isinstance(amount, float):
+        raise TypeError("money paths reject float; pass a string like \"0.03\"")
+    wei = (Decimal(str(amount)) * (Decimal(10) ** 18)).to_integral_value()
+    if wei <= 0:
+        raise ValueError("amount must be positive")
+    return int(wei)
+
+
 def price_scale_is_sane(price: int, *, decimals: int, mark: int) -> bool:
     """True if `price` is within ~10^3 of the oracle mark for that token's decimals —
     the decimals-mixup catcher. A price 12 orders of magnitude off (the

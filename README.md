@@ -11,6 +11,10 @@ and whether to trade at all — is entirely yours.
 
 ## What it does
 
+- **A high-level client** (`gmxexec.Exchange`) — one constructor wires the signer,
+  journal, submitter, and simulation gate; `plan_open(...)` / `.send()` / `close(...)`
+  with decimal-string amounts and market aliases. Every rail below stays on — the
+  facade adds convenience, never a bypass.
 - **Typed, inert order intents** (`gmxexec.intents`) — `MarketIncrease`/`MarketDecrease`
   dataclasses that validate every invariant before they can be encoded. Fields you should
   never set — `referralCode`, `uiFeeReceiver`, `callbackContract`, `cancellationReceiver` —
@@ -64,46 +68,56 @@ The architecture is a small trusted core beneath a large inert surface:
 
 ```bash
 pip install -e .            # Python 3.10–3.13
-export GMX_RPC_URL=<your Arbitrum RPC>          # falls back to public endpoints
-python -m pytest tests -q                        # offline suite, no network
 ```
 
-Build and inspect an order without any key or any broadcast:
+Plan an order against live GMX — no key, nothing sent:
 
 ```python
-from gmxexec import addresses, compile as comp, feeds, fees, simgate
-from gmxexec.intents import IncreaseIntent, OrderType, DecreaseSwapType
-from gmxexec.units import TokenAmount, Usd30, Wei, acceptable_price, FLOAT_PRECISION
+from gmxexec import Exchange
 
-block = feeds.block_number()
-_min, mark = feeds.oracle_price(addresses.ADDRESSES["WNT"], block)  # (min, max); a long buys against max
-quote = fees.quote(OrderType.MARKET_INCREASE, 0, DecreaseSwapType.NO_SWAP,
-                   10 * feeds.base_fee_per_gas(), buffer_bps=13000, ceiling_wei=3 * 10**15)
-intent = IncreaseIntent(
-    account="0xYourAccount",
-    market=addresses.ADDRESSES["ETH_USDC_MARKET"],
-    collateral_token=addresses.ADDRESSES["WNT"],
-    size_delta_usd=Usd30(50 * FLOAT_PRECISION),
-    collateral_delta=TokenAmount(addresses.ADDRESSES["WNT"], 3 * 10**16),
-    acceptable_price=acceptable_price(mark, is_long=True, is_increase=True, slippage_bps=30),
-    execution_fee=Wei(1),           # injected from the quote at compile time
-    is_long=True)
-compiled = comp.compile_order(intent, quote)
-print(compiled.dump())              # the exact calldata, fee, and msg.value — nothing sent
+gmx = Exchange(rpc="https://arb1.arbitrum.io/rpc", account="0xYourAccount")
+plan = gmx.plan_open("ETH_USDC", size_usd=50, collateral_eth="0.03", long=True)
+print(plan)
 ```
 
-Simulate it through the real execution path (still nothing sent):
+```
+  OPEN long  market 0x70d95587d40A2caf56bd97485aB3Eec10Bee6336
+  size         $50.00
+  collateral   0.030000 ETH (native)
+  exec fee     0.001711 ETH (buffered 1.30x)
+  msg.value    0.031711 ETH
+  calldata     0xac9650d8… (1157 bytes) -> ExchangeRouter
+  sim @ 486195918  PASS
+```
+
+That `PASS` is GMX's own execution path agreeing to your order via `eth_call` — the
+simulation gate ran the real keeper logic against live state, and nothing was broadcast.
+
+To actually trade, construct with a keyfile (a standard V3 keystore — `cast wallet import
+mywallet --interactive` makes one; the passphrase is prompted, never stored):
 
 ```python
-tokens = [addresses.ADDRESSES["WNT"], addresses.ADDRESSES["USDC"]]
-prices = [feeds.oracle_price(t, block) for t in tokens]
-result = simgate.simulate(compiled, tokens, prices, feeds.block_timestamp(block), "0xYourAccount", block=block)
-print(result.verdict, result.reason)   # PASS mints the GatePass the submitter requires
+gmx = Exchange(rpc="https://...", keyfile="~/.foundry/keystores/mywallet")
+result = gmx.plan_open("ETH_USDC", size_usd=50, collateral_eth="0.03", long=True).send()
+print(result.status, result.tx_hash)     # "executed" — the keeper's verdict, watched to terminal
+gmx.close("ETH_USDC", long=True)         # full-close the position, proceeds unwrapped to ETH
 ```
 
-Broadcasting requires the signing core, a funded wallet, and your own explicit wiring of
-`core.signer` / `core.journal` / `core.submit` — see the module docstrings. That step is
-deliberately not a one-liner.
+`send()` **rebuilds and re-simulates the order moments before broadcasting** (a printed
+plan is a representative; prices age in blocks), then goes through the exactly-once
+submitter: write-ahead nonce journal, single-writer lock, crash recovery that never
+auto-resends. A keyless client cannot send at all. Any market address works — tokens are
+resolved on-chain via `Reader.getMarket`; `"ETH_USDC"` and `"ETH_WETH"` are built-in
+aliases. Reads come from the same client: `gmx.position(...)`, `gmx.liquidation(...)`
+(the keeper's own margin check), `gmx.balance_wei()`.
+
+### Composing the layers yourself
+
+Everything `Exchange` does is public API — intents → `compile.compile_order` →
+`fees.quote` → `simgate.simulate` → `core.submit.Submitter` — for callers who want
+custom wiring (their own journal location, their own watcher loop, batch flows). The
+module docstrings document each layer's contract; `exchange.py` itself is the reference
+composition, ~250 lines and written to be read.
 
 ## Fork testing
 
